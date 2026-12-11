@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from unittest import SkipTest, mock
 from uuid import uuid4
@@ -2954,6 +2955,65 @@ def test_receive_messages_with_message_group_id_on_visibility_timeout():
         messages = queue.receive_messages()
         assert len(messages) == 1
         assert messages[0].message_id == message.message_id
+
+
+@mock_aws
+def test_receive_message_long_poll_skips_group_received_while_waiting():
+    if settings.TEST_SERVER_MODE:
+        raise SkipTest("Cant control the long poll in server mode")
+
+    sqs = boto3.client("sqs", region_name=REGION)
+    queue_url = sqs.create_queue(
+        QueueName="test-queue.fifo", Attributes={"FifoQueue": "true"}
+    )["QueueUrl"]
+
+    poll_started = threading.Event()
+    resume_poll = threading.Event()
+    wait_calls = []
+    received = []
+
+    def wait_until_resumed(self, timeout):
+        wait_calls.append(timeout)
+        if len(wait_calls) == 1:
+            poll_started.set()
+            resume_poll.wait(10)
+
+    def long_poll():
+        received.extend(
+            sqs.receive_message(
+                QueueUrl=queue_url, MaxNumberOfMessages=1, WaitTimeSeconds=1
+            ).get("Messages", [])
+        )
+
+    with mock.patch.object(Queue, "wait_for_messages", wait_until_resumed):
+        poll = threading.Thread(target=long_poll)
+        poll.start()
+        assert poll_started.wait(10)
+
+        # Another consumer receives the first message of the group while the
+        # long poll is still waiting.
+        sqs.send_message(
+            QueueUrl=queue_url,
+            MessageBody="message-1",
+            MessageGroupId="group",
+            MessageDeduplicationId="dedup-1",
+        )
+        first = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=1)[
+            "Messages"
+        ]
+        assert [m["Body"] for m in first] == ["message-1"]
+
+        sqs.send_message(
+            QueueUrl=queue_url,
+            MessageBody="message-2",
+            MessageGroupId="group",
+            MessageDeduplicationId="dedup-2",
+        )
+        resume_poll.set()
+        poll.join(10)
+
+    assert not poll.is_alive()
+    assert received == []
 
 
 @mock_aws

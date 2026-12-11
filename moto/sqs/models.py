@@ -998,13 +998,16 @@ class SQSBackend(BaseBackend, TaggableResourcesMixin):
         previous_result_count = len(result)
 
         polling_end = unix_time() + wait_seconds_timeout
-        currently_pending_groups = deepcopy(queue.pending_message_groups)
 
         # queue.messages only contains visible messages
         while True:
             if result or (wait_seconds_timeout and unix_time() > polling_end):
                 break
 
+            # Another call may receive a message from a group while this long
+            # poll is waiting, so the pending groups have to be read again on
+            # every pass.
+            currently_pending_groups = deepcopy(queue.pending_message_groups)
             messages_to_dlq: list[Message] = []
 
             for message in queue.messages:
