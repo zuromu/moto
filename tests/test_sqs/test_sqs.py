@@ -1912,6 +1912,51 @@ def test_delete_message_using_old_receipt_handle():
 
 
 @mock_aws
+def test_delete_message_using_old_receipt_handle_fifo():
+    client = boto3.client("sqs", region_name=REGION)
+    response = client.create_queue(
+        QueueName=f"{str(uuid4())[0:6]}.fifo", Attributes={"FifoQueue": "true"}
+    )
+    queue_url = response["QueueUrl"]
+
+    client.send_message(
+        QueueUrl=queue_url,
+        MessageBody="body",
+        MessageGroupId="group",
+        MessageDeduplicationId="dedup",
+    )
+    receipt_1 = client.receive_message(QueueUrl=queue_url, VisibilityTimeout=0)[
+        "Messages"
+    ][0]["ReceiptHandle"]
+    receipt_2 = client.receive_message(QueueUrl=queue_url)["Messages"][0][
+        "ReceiptHandle"
+    ]
+
+    assert receipt_1 != receipt_2
+
+    # Unlike a standard queue, a FIFO queue rejects an earlier receipt handle
+    with pytest.raises(ClientError) as exc:
+        client.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt_1)
+    err = exc.value.response["Error"]
+    assert err["Code"] == "InvalidParameterValue"
+    assert "Reason: The receipt handle has expired." in err["Message"]
+
+    # The message is still in flight for the second consumer
+    assert "Messages" not in client.receive_message(QueueUrl=queue_url)
+
+    # Deleting in a batch reports the same error instead of failing the request
+    response = client.delete_message_batch(
+        QueueUrl=queue_url, Entries=[{"Id": "1", "ReceiptHandle": receipt_1}]
+    )
+    assert response["Failed"][0]["Id"] == "1"
+    assert response["Failed"][0]["Code"] == "InvalidParameterValue"
+
+    # The latest receipt handle still deletes the message
+    client.delete_message(QueueUrl=queue_url, ReceiptHandle=receipt_2)
+    assert "Messages" not in client.receive_message(QueueUrl=queue_url)
+
+
+@mock_aws
 def test_fifo_send_message_batch():
     client = boto3.client("sqs", region_name=REGION)
     response = client.create_queue(

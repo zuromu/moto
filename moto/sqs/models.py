@@ -38,6 +38,7 @@ from .exceptions import (
     PurgeQueueInProgress,
     QueueAlreadyExists,
     QueueDoesNotExist,
+    ReceiptHandleExpired,
     ReceiptHandleIsInvalid,
     SQSException,
     TooManyEntriesInBatchRequest,
@@ -620,6 +621,13 @@ class Queue(CloudFormationModel):
         ):
             raise ReceiptHandleIsInvalid()
 
+        if self.fifo_queue and not any(
+            message.receipt_handle == receipt_handle for message in self._messages
+        ):
+            # A FIFO message can only be deleted with the handle of its latest
+            # receive - earlier handles expire once the message is received again
+            raise ReceiptHandleExpired(receipt_handle)
+
         # Delete message from queue regardless of pending state
         new_messages = []
         for message in self._messages:
@@ -1082,6 +1090,15 @@ class SQSBackend(BaseBackend, TaggableResourcesMixin):
                         "SenderFault": True,
                         "Code": "ReceiptHandleIsInvalid",
                         "Message": f'The input receipt handle "{receipt_and_id["ReceiptHandle"]}" is not a valid receipt handle.',
+                    }
+                )
+            except ReceiptHandleExpired as e:
+                errors.append(
+                    {
+                        "Id": receipt_and_id["Id"],
+                        "SenderFault": True,
+                        "Code": e.code,
+                        "Message": e.message,
                     }
                 )
         return success, errors

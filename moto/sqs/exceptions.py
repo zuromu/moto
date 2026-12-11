@@ -14,6 +14,15 @@ class ReceiptHandleIsInvalid(SQSException):
         )
 
 
+class ReceiptHandleExpired(SQSException):
+    def __init__(self, receipt_handle: str) -> None:
+        super().__init__(
+            "InvalidParameterValue",
+            f"Value {receipt_handle} for parameter ReceiptHandle is invalid. "
+            "Reason: The receipt handle has expired.",
+        )
+
+
 class MessageAttributesInvalid(SQSException):
     code = "InvalidParameterValue"
 
